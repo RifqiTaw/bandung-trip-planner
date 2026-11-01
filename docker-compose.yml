@@ -1,0 +1,70 @@
+name: wisata-planner
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wisata}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wisata}
+      POSTGRES_DB: ${POSTGRES_DB:-wisata}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5440}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./backend
+      target: dev
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-wisata}:${POSTGRES_PASSWORD:-wisata}@db:5432/${POSTGRES_DB:-wisata}
+      LEGACY_DATABASE_URL: mysql+pymysql://root@legacy-mysql:3306/rekomendasi_wisata
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "${API_HOST_PORT:-8000}:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    # Debian (glibc) rather than Alpine: npm picks the glibc native bindings of rolldown/tailwind.
+    image: node:22-slim
+    working_dir: /app
+    environment:
+      API_PROXY_TARGET: http://api:8000
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "${WEB_HOST_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - web_node_modules:/app/node_modules
+    depends_on:
+      - api
+
+  # Only needed once, to import data from the old thesis database:
+  #   docker compose --profile legacy up -d legacy-mysql
+  #   docker compose run --rm api python -m scripts.import_legacy
+  legacy-mysql:
+    image: mysql:8.4
+    profiles: ["legacy"]
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_DATABASE: rekomendasi_wisata
+    volumes:
+      - ./backend/scripts/legacy:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+volumes:
+  pgdata:
+  web_node_modules:
